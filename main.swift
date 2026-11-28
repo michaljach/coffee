@@ -54,30 +54,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         apply()
     }
 
-    /// Bring `pmset` in line with what the user wants, given the power source and setting.
+    /// Whether sleep should be disabled right now, given the power source and setting.
+    private var target: Bool { wanted && (!onlyOnAC || onAC) }
+    /// Serial queue for `pmset` changes, which can take a second or block on a password prompt.
+    private let worker = DispatchQueue(label: "com.michaljach.coffee.pmset")
+    private var changing = false
+
+    /// Update the icon immediately, then bring `pmset` in line with `target` in the background.
     private func apply() {
-        let target = wanted && (!onlyOnAC || onAC)
-        if target != applied {
-            _ = Self.setState(target)
-            applied = Self.readState()
-            // Password prompt cancelled or failed: reflect reality instead of the request.
-            if applied != target { wanted = applied }
-        }
         refresh()
+        // A change in flight calls apply() again when done, picking up any newer clicks.
+        guard !changing, target != applied else { return }
+        let goal = target
+        changing = true
+        worker.async {
+            Self.setState(goal)
+            let now = Self.readState()
+            DispatchQueue.main.async {
+                self.changing = false
+                self.applied = now
+                // Password prompt cancelled or failed (and no newer click since): show reality.
+                if now != goal && self.target == goal { self.wanted = now }
+                self.apply()
+            }
+        }
     }
 
-    private var paused: Bool { wanted && !applied }
+    private var paused: Bool { wanted && onlyOnAC && !onAC }
 
     private var statusText: String {
         if paused { return "Paused — on battery" }
-        return applied ? "Sleep disabled" : "Sleep allowed"
+        return wanted ? "Sleep disabled" : "Sleep allowed"
     }
 
     private func refresh() {
         item.button?.image = Self.cupImage(filled: wanted)
         item.button?.appearsDisabled = paused
         item.button?.toolTip = paused ? "Paused on battery (resumes on power adapter)"
-            : applied ? "Awake (lid-close sleep disabled)" : "Normal sleep"
+            : wanted ? "Awake (lid-close sleep disabled)" : "Normal sleep"
     }
 
     private func watchPowerSource() {
@@ -176,14 +190,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return out.split(separator: "\n").contains { $0.contains("SleepDisabled") && $0.trimmingCharacters(in: .whitespaces).hasSuffix("1") }
     }
 
+    /// Written by Coffee and applied as root by the LaunchDaemon from `install-daemon.sh`.
+    static let stateFile = "/Library/Application Support/Coffee/wanted"
+
+    /// Blocking; call off the main thread.
+    @discardableResult
     static func setState(_ on: Bool) -> Bool {
         let v = on ? "1" : "0"
-        // Passwordless path (if sudoers rule installed), otherwise admin prompt.
-        if run("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "-a", "disablesleep", v]).status == 0 { return true }
+        // Daemon path: overwrite the single byte in place (the folder is root-owned, so no
+        // atomic rename), then give launchd a moment to apply it.
+        if let h = FileHandle(forWritingAtPath: stateFile) {
+            let written = (try? h.write(contentsOf: Data(v.utf8))) != nil
+            try? h.close()
+            if written {
+                for _ in 0..<30 {
+                    if readState() == on { return true }
+                    usleep(100_000)
+                }
+            }
+        }
+        // No daemon for this user (or it didn't respond): standard admin password prompt.
+        // Via osascript rather than NSAppleScript, which is main-thread only.
         let script = "do shell script \"/usr/bin/pmset -a disablesleep \(v)\" with administrator privileges"
-        var err: NSDictionary?
-        NSAppleScript(source: script)?.executeAndReturnError(&err)
-        return err == nil
+        return run("/usr/bin/osascript", ["-e", script]).status == 0
     }
 
     @discardableResult

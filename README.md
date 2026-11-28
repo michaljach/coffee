@@ -59,14 +59,19 @@ pmset -a disablesleep 1   # on
 pmset -a disablesleep 0   # off
 ```
 
-That setting needs root, so the Homebrew install adds a narrowly scoped sudoers rule at
-`/etc/sudoers.d/coffee`. It lets your user run **only** those two exact commands without a password:
+That setting needs root, but Coffee itself never uses `sudo`. Instead, the Homebrew install adds a
+tiny root LaunchDaemon (`/Library/LaunchDaemons/com.michaljach.coffee.daemon.plist`) and a
+one-byte state file, `/Library/Application Support/Coffee/wanted`:
 
-```
-you ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1
-```
+- Coffee writes `1` or `0` to the state file. Only your user can write it, and the folder is owned
+  by root, so the file can't be swapped for a symlink.
+- launchd notices the change and runs a one-line script, embedded in the root-owned plist, that
+  accepts only `0` or `1` and runs `pmset -a disablesleep` with it. Nothing is run from the app
+  bundle, and there's no sudoers rule, so tools like Kolide have no passwordless sudo to flag.
 
-If the rule is missing, Coffee falls back to the standard macOS admin password prompt.
+If the daemon isn't installed (or you're a different user on the Mac), Coffee falls back to the
+standard macOS admin password prompt. macOS may show a "Background Items Added" notification
+for the daemon during install. It's listed under Coffee in **System Settings → General → Login Items**.
 
 On launch, Coffee reads the current state from `pmset -g`, so the icon is always accurate.
 
@@ -80,17 +85,18 @@ On launch, Coffee reads the current state from `pmset -g`, so the icon is always
 brew uninstall --cask coffee
 ```
 
-This quits the app, re-enables sleep, and removes the sudoers rule.
+This quits the app, re-enables sleep, and removes the daemon and its state file.
 
 ## Build from source
 
 Requires the Xcode Command Line Tools. The whole app is a single file, [`main.swift`](main.swift).
 
 ```sh
-./build.sh                # build Coffee.app (universal)
-./build.sh install        # build, install to /Applications, relaunch
-./install-sudoers.sh      # optional: passwordless toggling without Homebrew
-./build.sh release        # zip for a GitHub release
+./build.sh                      # build Coffee.app (universal)
+./build.sh install              # build, install to /Applications, relaunch
+./install-daemon.sh             # optional: prompt-free toggling without Homebrew
+./install-daemon.sh uninstall   # remove it, re-enable sleep
+./build.sh release              # zip for a GitHub release
 ```
 
 ## License

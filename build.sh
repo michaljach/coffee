@@ -4,13 +4,14 @@
 #        ./build.sh release    build and zip to Coffee-<version>.zip (for the Homebrew cask)
 set -e
 cd "$(dirname "$0")"
-VERSION=1.2.0
+VERSION=1.3.0
 APP=Coffee.app
 TMP=$(mktemp -d)
 trap 'rm -rf $TMP' EXIT
 
 rm -rf $APP
-mkdir -p $APP/Contents/MacOS
+mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
+cp install-daemon.sh $APP/Contents/Resources/   # run by the Homebrew cask at install
 swiftc -O -target arm64-apple-macos12 main.swift -o $TMP/arm64
 swiftc -O -target x86_64-apple-macos12 main.swift -o $TMP/x86_64
 lipo -create $TMP/arm64 $TMP/x86_64 -output $APP/Contents/MacOS/Coffee
